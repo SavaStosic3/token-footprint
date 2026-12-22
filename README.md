@@ -98,7 +98,11 @@ Show the user each command and get their OK before running it. If a download or 
 ## Good to know
 
 - **Privacy:** nothing leaves your computer. In VS Code, Token Footprint turns on Copilot Chat's local usage log, which holds model names and token counts but no prompt or reply text. If your company manages Copilot's telemetry settings, that may be blocked.
-- **Cost:** what Copilot charges, in AI credits at $0.01 each, when Copilot reports it. Otherwise it's the model's API list price. Models without a listed price count as $0, and the panel then says "some models have no price".
+- **Cost:** the host's own figure when it has one, so new models are priced without an update here.
+  - **Claude Code:** what `/cost` counts, for whatever model you run, one-hour cache writes and fast mode included. It's an estimate, and on a subscription it isn't what you pay. A model Claude Code has no price for goes at another model's rates.
+  - **Copilot:** what Copilot charges, in AI credits at $0.01 each. When it reports no charge, it's the model's API list price, and models without one count as $0.
+
+  When a model had no price, the panel says "some models have no price".
 - **Project total:** everything the project has used across sessions, this one included.
   - **Copilot (VS Code and the app):** adds up the sessions Copilot saved for the same repository or folder, including ones from before you installed this. Both count toward the same project. In VS Code it needs version 1.146 or later. Chats in the app that aren't in a project have no project total.
   - **Claude Code:** counts from the day you install version 0.4.0, per project folder. It's separate from the Copilot total.
@@ -113,20 +117,21 @@ Show the user each command and get their OK before running it. If a download or 
 
 These are estimates, not measurements. Every constant and price is in [`core/footprint.ts`](core/footprint.ts).
 
-- **Electricity:** about 0.5 mWh per output token for a Sonnet-class model, the mid-range of Epoch AI's estimates. That puts a typical reply near the ~0.3 Wh per query that Google, OpenAI and Microsoft Research report. Input and cached tokens count for less. Models count by size: small ones (Haiku, GPT Luna, MAI-Code Flash) ×0.33, mid-size ones (Sonnet, GPT Terra, Gemini Hydrogen and Flash) ×1, large ones (Opus, GPT Sol, Gemini Argon and Carbon, and any model not listed) ×1.67, and Fable, Mythos and GPT Astra ×3.33.
+- **Electricity:** about 0.5 mWh per output token for a Sonnet-class model, close to the 0.6 mWh in [Epoch AI's GPT-4o estimate](https://epoch.ai/gradient-updates/how-much-energy-does-chatgpt-use). That puts a typical reply near the ~0.3 Wh per query that Google, OpenAI and Microsoft Research report. Fresh input counts 1/5 of that per token and cached input 1/50. Models count by size: small ones (Haiku, GPT Luna, MAI-Code Flash) ×0.33, mid-size ones (Sonnet, GPT Terra, Gemini Hydrogen, Helium, Neon and Flash, Grok) ×1, large ones (Opus, GPT Sol, Gemini Carbon, and any model not listed) ×1.67, and Fable, Mythos and GPT Astra ×3.33.
+- **How sure that is:** treat it as an order of magnitude. No provider publishes energy per token or model sizes. Long agent sessions are the least certain, because they are mostly cached input, whose energy nobody has measured for these models. Water and CO₂ scale with electricity, so they carry the same uncertainty.
 - **Water:** 4.2 mL per Wh: data-center cooling (from Google's Gemini disclosure) plus the water used to generate the electricity (US grid average).
 - **CO₂:** 0.35 g per Wh, the US grid average (EPA eGRID 2023), compared with a typical car at about 400 g per mile.
-- **Cost:** Copilot's own charge when it reports one ([AI credits](https://docs.github.com/en/copilot/concepts/billing-and-usage/individuals/billing)). Otherwise the model's published API price, checked 2026-11-15, for:
-  - Claude Fable and Mythos (5, 5.1, 5.2), Opus (4, 4.1, 4.5–4.8, 5, 5.5), Sonnet (4, 4.5, 4.6, 5, 5.5) and Haiku (4.5, 5.5) ([Anthropic](https://platform.claude.com/docs/en/about-claude/pricing))
-  - GPT-6.2 Astra and Sol, GPT-6.1 Sol and Terra, GPT-6 Astra, Sol and Luna ([OpenAI](https://developers.openai.com/api/docs/pricing))
-  - Gemini 4 Argon, Carbon and Hydrogen, and Gemini 3.8 Flash ([Google](https://aistudio.google.com/docs/pricing))
-  - MAI-Code-1.1-Flash ([GitHub's Copilot rate](https://docs.github.com/en/copilot/reference/copilot-billing/models-and-pricing))
+- **Cost:** Claude Code's own total, or Copilot's own charge ([AI credits](https://docs.github.com/en/copilot/concepts/billing-and-usage/individuals/billing)). Without either, the model's published API price, checked 2026-12-22, for:
+  - Claude Fable and Mythos (5, 5.1, 5.2), Opus (4, 4.1, 4.5–4.8, 5, 5.5, 5.6), Sonnet (4, 4.5, 4.6, 5, 5.5, 5.6) and Haiku (4.5, 5.5) ([Anthropic](https://platform.claude.com/docs/en/about-claude/pricing))
+  - GPT-6.3 Astra, GPT-6.2 Astra and Sol, GPT-6.1 Sol and Terra, GPT-6 Astra, Sol and Luna, GPT-5.6 Sol, Terra and Luna, GPT-5.4 mini and nano ([OpenAI](https://developers.openai.com/api/docs/pricing))
+  - Gemini 4 Carbon, Neon and Hydrogen, Gemini Helium, Gemini 3.8 and 3.6 Flash ([Google](https://aistudio.google.com/docs/pricing))
+  - GPT-5.3-Codex, MAI Code 2 and 2 Flash, MAI-Code-1.1-Flash, Grok 4.5 and 4.7, Kimi K3.1 Pro ([GitHub's Copilot rates](https://docs.github.com/en/copilot/reference/copilot-billing/models-and-pricing))
 
   That's what the tokens would cost on the API, not what a subscription bills.
 
 ## Building
 
-With Node 22 or later:
+With Node 22.18 or later, on macOS, Linux or Windows:
 
 - **VS Code extension:** in `vscode/`, run `npm install && npm run package` to get `token-footprint.vsix`.
 - **Copilot app:** in `copilot-app/`, run `npm install && npm run package` to get `token-footprint-copilot-app.mjs`.

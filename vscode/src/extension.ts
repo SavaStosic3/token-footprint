@@ -4,7 +4,7 @@ import * as path from 'node:path'
 import * as vscode from 'vscode'
 
 import { CARBON, ENERGY, WATER, cardSvg, co2, fmtCo2, fmtMl, fmtUsd, fmtWh, ml, passed, view } from '../../core/footprint.ts'
-import { copilotHome, projectOf, projectTotal, scan } from '../../copilot-app/src/sessions.ts'
+import { copilotHome, follow, projectOf, projectTotal, scan } from '../../copilot-app/src/sessions.ts'
 import { costNote, parseLine, start, tally, whLastMinute, type Tally } from './copilotLog.ts'
 
 // Copilot Chat runs a request in one of two places, each with its own usage log
@@ -80,25 +80,7 @@ export function activate(context: vscode.ExtensionContext) {
 
   // Read what Copilot appends to the log. The agent host serves every window and
   // marks no window on its records, so each window counts all of them.
-  let file = ''
-  let offset = 0
-  let partial = ''
-  const readNew = () => {
-    let size: number
-    try {
-      size = fs.statSync(file).size
-    } catch {
-      return
-    }
-    if (size < offset) offset = 0 // started over
-    if (size === offset) return
-    const fd = fs.openSync(file, 'r')
-    const buf = Buffer.alloc(size - offset)
-    fs.readSync(fd, buf, 0, buf.length, offset)
-    fs.closeSync(fd)
-    offset = size
-    const lines = (partial + buf.toString('utf8')).split('\n')
-    partial = lines.pop() ?? ''
+  const onLines = (lines: string[]) => {
     const before = t.total
     for (const line of lines) {
       const call = parseLine(line)
@@ -114,23 +96,23 @@ export function activate(context: vscode.ExtensionContext) {
     render()
     rescanSoon()
   }
+  let stop = () => {}
   const watch = () => {
-    if (file) fs.unwatchFile(file)
-    file = logPath()
+    stop()
+    stop = () => {}
+    const file = logPath()
     if (!file) return
+    let size = 0
     try {
-      offset = fs.statSync(file).size
-      if (file === ourLog && offset > MAX_LOG_BYTES) fs.truncateSync(file, (offset = 0))
-    } catch {
-      offset = 0
-    }
-    partial = ''
-    fs.watchFile(file, { interval: 1000 }, readNew)
+      size = fs.statSync(file).size
+      if (file === ourLog && size > MAX_LOG_BYTES) fs.truncateSync(file, (size = 0))
+    } catch {}
+    stop = follow(file, onLines, size)
   }
   watch()
   context.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration(e => LOGS.some(l => e.affectsConfiguration(`${l.section}.outfile`)) && (watch(), render())),
-    { dispose: () => file && fs.unwatchFile(file) },
+    { dispose: () => stop() },
   )
   // The usage rate falls back to idle once the last minute is quiet.
   let rate = 0

@@ -53,7 +53,7 @@ export const start = (): Tally => ({ total: ZERO, prompts: [], recent: [], bille
 
 export function tally(t: Tally, c: Call): Tally {
   const fresh = c.trace !== t.trace || t.prompts.length === 0
-  const last: Prompt = fresh ? { ...ZERO, label: '' } : t.prompts.at(-1)!
+  const last: Prompt = fresh ? ZERO : t.prompts.at(-1)!
   const prompt = addUsage(last, c.usage)
   const total = addUsage(t.total, c.usage)
   return {

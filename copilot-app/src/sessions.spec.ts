@@ -8,7 +8,9 @@ import { start, tally } from '../../vscode/src/copilotLog.ts'
 import { saveSession } from './ledger.ts'
 import { follow, followSession, projectOf, projectTotal, repoSlug, sameProject, scan, sessionFile, sessionParser } from './sessions.ts'
 
-const tmp = () => fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tf-sessions-')))
+// Project roots compare in lower case on Windows, so the folders here are made that way.
+const lower = (p: string) => (process.platform === 'win32' ? p.toLowerCase() : p)
+const tmp = () => lower(fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'tf-sessions-'))))
 const line = (type: string, data: object, extra: object = {}) => JSON.stringify({ type, data, id: Math.random().toString(16).slice(2), timestamp: '2026-11-17T10:00:00.000Z', ...extra })
 // Shaped like the records the Copilot runtime saves (copilotVersion 1.0.108).
 const usage = (model: string, input: number, output: number, read: number, nano: number, extra: object = {}) =>
@@ -121,6 +123,18 @@ test('follow reads what a file holds, then what is appended, whole lines only', 
   await new Promise(resolve => setTimeout(resolve, 2200))
   stop()
   assert.deepEqual(got, ['one', 'two', 'three', 'four'])
+})
+
+test('follow can start at the end of a log, and reads one that starts over from its top', async () => {
+  const file = path.join(tmp(), 'log.jsonl')
+  fs.writeFileSync(file, 'old line\nhalf a li')
+  const got: string[] = []
+  const stop = follow(file, lines => got.push(...lines), fs.statSync(file).size)
+  assert.deepEqual(got, [])
+  fs.writeFileSync(file, 'new\n')
+  await new Promise(resolve => setTimeout(resolve, 2200))
+  stop()
+  assert.deepEqual(got, ['new'])
 })
 
 test('the active panel saves its last usage before Copilot prunes the session', { timeout: 10000 }, async t => {

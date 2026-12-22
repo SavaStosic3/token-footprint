@@ -6,13 +6,13 @@ export type Usage = {
   wh: number
   // USD: what the host charged when it reports that, else the model's published API list price.
   usd: number
-  // Model calls counted in usd as nothing, having neither a charge nor a list price.
+  // Model calls with no known price: counted in usd as nothing, or by Claude Code at another model's rates.
   unpriced?: number
 }
 
-export type Prompt = Usage & { label: string }
+export type Prompt = Usage
 
-// Streamed output not yet settled by a step's real usage, and the faucet's flow.
+// Streamed output not yet settled by a step's real usage, and the water of the last minute.
 export type Live = { pendingWh: number; mlPerMin: number }
 
 declare module 'claude-code' {

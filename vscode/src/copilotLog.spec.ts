@@ -145,8 +145,15 @@ test('calls add up per prompt and per session, priced by the model Copilot ran',
   assert.equal(whLastMinute(t, 1763049601500 + 61_000), 0)
 })
 
+// Every text model on GitHub's Copilot models and pricing page, 2026-12-22.
+const PICKER = [
+  ...['gpt-5.3-codex', 'gpt-5.4-nano', 'gpt-5.6-luna', 'gpt-5.6-sol', 'gpt-6-astra', 'gpt-6-luna', 'gpt-6-sol', 'gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.3-astra'],
+  ...['claude-haiku-4.5', 'claude-haiku-5.5', 'claude-sonnet-4', 'claude-sonnet-4.6', 'claude-sonnet-5', 'claude-sonnet-5.5', 'claude-sonnet-5.6'],
+  ...['claude-opus-4.8', 'claude-opus-5.5', 'claude-opus-5.6', 'claude-fable-5.1', 'claude-fable-5.2'],
+  ...['gemini-4-carbon', 'gemini-4-hydrogen', 'gemini-helium', 'gemini-4-neon', 'mai-code-2', 'mai-code-2-flash', 'grok-4.5', 'grok-4.7', 'kimi-k3.1-pro'],
+]
 test('every model in the picker has a price', () => {
-  for (const model of ['claude-opus-5.5', 'claude-sonnet-5.5', 'gpt-6.1-sol', 'gpt-6.1-terra', 'gemini-4-argon', 'gemini-4-carbon']) {
+  for (const model of PICKER) {
     const t = tally(start(), parseLine(chat(model, 1_000, 1_000))!)
     assert.ok(t.total.usd > 0, model)
   }
