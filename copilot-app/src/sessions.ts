@@ -140,9 +140,8 @@ function readChunk(file: string, offset: number) {
 }
 
 // Deliver complete lines and their source revision. Retain partial UTF-8 bytes
-// until the next newline so the persisted offset always matches the tally.
-export function follow(file: string, onLines: (lines: string[], size: number, revision: string, reset: boolean) => void) {
-  let offset = 0
+// until the next newline so the persisted offset always matches the tally. Starts at byte `offset`.
+export function follow(file: string, onLines: (lines: string[], size: number, revision: string, reset: boolean) => void, offset = 0) {
   let partial: Buffer = Buffer.alloc(0)
   const read = () => {
     let chunk: ReturnType<typeof readChunk>

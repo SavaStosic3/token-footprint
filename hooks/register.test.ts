@@ -1,10 +1,9 @@
 import { expect, mock, test } from 'claude-code/testing'
 
-import { CARBON, ENERGY, WATER, addUsage, co2, gauge, ml, view } from '../core/footprint'
+import { CARBON, ENERGY, WATER, ZERO, addUsage, co2, gauge, ml, view, type TokenUsage } from '../core/footprint'
 import { pack } from './register'
 
-const ZERO = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, wh: 0, usd: 0 }
-const usage = (model: string) => ({
+const usage = (model: string): TokenUsage => ({
   model,
   input_tokens: 1000,
   output_tokens: 1000,
@@ -33,7 +32,11 @@ test('energy scales with tokens and model size', async () => {
   expect(wh('gpt-6.1-terra')).toBe(sonnet.wh)
   expect(wh('gemini-3.8-flash')).toBe(sonnet.wh)
   expect(wh('gpt-6.1-sol')).toBe(wh('claude-opus-5-5'))
-  expect(wh('gemini-4-argon')).toBe(wh('claude-opus-5-5'))
+  expect(wh('gemini-4-carbon')).toBe(wh('claude-opus-5-5'))
+  expect(wh('gemini-helium')).toBe(sonnet.wh)
+  expect(wh('grok-4.7')).toBe(sonnet.wh)
+  expect(wh('mai-code-2-flash')).toBe(wh('claude-haiku-4-5'))
+  expect(wh('mai-code-2')).toBe(wh('claude-opus-5-5'))
   expect(wh('some-unknown-model')).toBe(wh('claude-opus-5-5'))
   expect(wh('claude-fable-5-2')).toBeGreaterThan(wh('claude-opus-5-5'))
   expect(Math.round(ml(1) * 10)).toBe(42)
@@ -42,13 +45,14 @@ test('energy scales with tokens and model size', async () => {
 
 test('cost follows each model\'s published price', async () => {
   // In millionths of a dollar, so the arithmetic is exact.
-  const micro = (u: ReturnType<typeof usage>, sum = ZERO) => Math.round(addUsage(sum, u).usd * 1e6)
+  const micro = (u: TokenUsage, sum = ZERO) => Math.round(addUsage(sum, u).usd * 1e6)
   // 1000 input, 1000 output, 10000 cache-read tokens at each model's $ per 1M.
   expect(micro(usage('claude-sonnet-5-5'))).toBe(2000 + 10000 + 1000)
   expect(micro(usage('claude-opus-5-5'))).toBe(4000 + 20000 + 2000)
   expect(micro(usage('gpt-6.1-terra'))).toBe(1000 + 5000 + 500)
   // Include fresh input, output, cache reads and 30-minute cache writes.
   for (const [model, input, output, read, write] of [
+    ['gpt-6.3-astra', 8, 40, 0.4, 10],
     ['gpt-6.2-astra', 8, 40, 0.4, 10],
     ['gpt-6.2-sol', 2, 10, 0.1, 2.5],
     ['gpt-6-astra', 10, 50, 1, 12.5],
@@ -59,10 +63,15 @@ test('cost follows each model\'s published price', async () => {
   }
   // Past 272K prompt tokens GPT-6.1 Sol bills the whole request at its long-context rate.
   expect(micro({ ...usage('gpt-6.1-sol'), input_tokens: 300000 })).toBe(300000 * 4 + 15000 + 2000)
-  expect(micro(usage('gemini-4-argon'))).toBeGreaterThan(0)
-  expect(micro(usage('gemini-5-carbon'))).toBe(micro(usage('gemini-4-argon')))
-  // Version-less ids are their own models: Opus 5 is not Opus 5.5, nor Sonnet 5 Sonnet 5.5.
+  expect(micro(usage('gemini-4-carbon'))).toBe(4000 + 20000 + 2000)
+  expect(micro(usage('gemini-4-neon'))).toBe(3000 + 15000 + 1500)
+  expect(micro(usage('gemini-helium'))).toBe(1500 + 7500 + 750)
+  expect(micro(usage('claude-opus-5-6'))).toBe(4000 + 20000 + 2000)
+  expect(micro(usage('claude-sonnet-5-6'))).toBe(2000 + 10000 + 1000)
+  // Version-less ids are their own models: Opus 5 is not Opus 5.5, nor Sonnet 5 Sonnet 5.5. A date is not a version.
   expect(micro(usage('claude-opus-5'))).toBe(5000 + 25000 + 5000)
+  expect(micro(usage('claude-opus-5-20260401'))).toBe(5000 + 25000 + 5000)
+  expect(micro(usage('us.anthropic.claude-opus-4-5-20251101-v1:0'))).toBe(5000 + 25000 + 5000)
   expect(micro(usage('claude-sonnet-5'))).toBe(2000 + 10000 + 2000)
   expect(micro(usage('claude-fable-5-2'))).toBe(8000 + 40000 + 2000)
   // Haiku 5.5 switches to its long-prompt price past 100K prompt tokens, not 272K.
@@ -198,4 +207,40 @@ test('the project total carries over from earlier sessions and grows with this o
     if (surface === 'desktop') expect(drawn).toMatch(/PROJECT TOTAL/)
     await ui.unmount()
   }
+})
+
+test('cost is what Claude Code adds to its own total, and parallel subagents all reach the project total', async ($, on) => {
+  const root = '/work/shop'
+  on('session.root', () => ({ value: root }))
+  mock.store(on)
+  // $5 were spent before this plugin loaded; each step then adds $0.25, for a model no price table has.
+  let ledger = 5
+  on('session.usage', () => ({ value: { startedAt: 0, context: { window: 1 }, rateLimits: [], cost: { usd: ledger, hasUnknownPrice: true as const } } }))
+  on('command.register', (_$, e) => ({ value: { command: e.name } }))
+  on('ui.open', () => ({ value: { isPlaced: true as const } }))
+  mock.clock(on)
+  on('session.start', (_$, e) => ({ cwd: e.cwd }))
+  on('turn.start', (_$, e) => ({ turnId: e.turnId }))
+  on('turn.step', async function* (_$, e) {
+    yield { kind: 'text' as const, index: 0, text: 'hi' }
+    ledger += 0.25
+    return { turnId: e.turnId, index: e.index, answer: 'hi', toolUses: [], stopReason: 'end_turn' as const, usage: usage('my-gateway/custom') }
+  })
+  await $.session.start({ cwd: root, surface: null, isInteractive: false })
+  await $.turn.start({ text: 'go', turnId: 't1' })
+  await Promise.all(
+    [0, 1, 2, 3, 4, 5].map(async index => {
+      const step = $.turn.step({ turnId: 't1', index, model: 'my-gateway/custom', messageCount: 1, agentId: `a${index}` })
+      for await (const _ of step) {
+      }
+      await step.result
+    }),
+  )
+  // Six steps of 0.7 Wh x 1.67, a model of unknown size counting as large, at $0.25 each.
+  const ui = await $.ui.mount({ plugin: 'token-footprint', surface: 'terminal', component: 'Pane', requestId: 'token-footprint', props: PANE_PROPS })
+  const drawn = JSON.stringify(await ui.drawn())
+  expect(drawn).toMatch(/project +29\.5 mL · 7\.01 Wh · 2\.4[56] g CO2 · \$1\.50 USD/)
+  expect(drawn).toMatch(/cost +\$1\.50 USD/)
+  expect(drawn).toMatch(/some models have no price/)
+  await ui.unmount()
 })

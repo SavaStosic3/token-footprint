@@ -18,19 +18,23 @@ export type TokenUsage = {
 }
 
 // --- Calibration knobs -------------------------------------------------------
-// Wh per token for a Sonnet-class model. Output ~0.5 mWh is the mid-range of
-// Epoch AI's 2025 per-token estimates; it puts a typical chat reply near the
-// ~0.3 Wh per query that Google (0.24), OpenAI (0.34) and Microsoft Research
-// (0.31, Joule 2026) report. Input-side weights follow Anthropic's price
-// ratios: fresh input 1/5 of output, cache write 1.25x input, cache read 0.1x.
+// Wh per token for a Sonnet-class model. Epoch AI (2025) puts GPT-4o at 0.3 Wh per
+// 500 output tokens, 0.6 mWh each; 0.5 puts a typical chat reply near the ~0.3 Wh
+// per query that Google (0.24), OpenAI (0.34) and Microsoft Research (0.31, Joule
+// 2026) report. No provider publishes input-side energy. These weights started from
+// list-price ratios: fresh input 1/5 of output, cache write 1.25x input, cache read
+// 0.1x. Newer models read cache at 0.025x-0.05x the input price, but a cached token
+// still costs attention on every output token (SIMPLE law, arXiv 2611.03330), so its
+// weight does not follow the price down. Agent sessions are mostly cached input,
+// which makes cacheRead the knob that moves their totals most.
 export const WH_PER_TOKEN = { output: 0.0005, input: 0.0001, cacheWrite: 0.000125, cacheRead: 0.00001 }
 // Model size relative to a Sonnet-class model: small 0.33, mid-size 1, large 1.67,
 // after GitHub Copilot's Lightweight / Versatile / Powerful grouping of the models
-// it offers. Fable and GPT-6 Astra list at twice the large models' price, so count
-// double them. Ids that match nothing count as large.
+// it offers. Fable and GPT-6 Astra list at twice the large models' price or more, so
+// count double them. Ids that match nothing count as large.
 const MODEL_SCALE: [RegExp, number][] = [
-  [/haiku|luna|mai-code|flash-lite|-mini\b|-nano\b/i, 0.33],
-  [/sonnet|terra|hydrogen|flash/i, 1],
+  [/haiku|luna|mai-code.*flash|flash-lite|-mini\b|-nano\b/i, 0.33],
+  [/sonnet|terra|hydrogen|helium|neon|flash|grok/i, 1],
   [/fable|mythos|astra/i, 3.33],
   [/opus|-sol\b|argon|carbon/i, 1.67],
 ]
@@ -43,14 +47,18 @@ const ML_PER_WH = { cooling: 1.1, power: 3.1 }
 const G_CO2_PER_WH = 0.35
 // g CO2 per km for a typical passenger car (EPA: ~400 g per mile).
 const G_CO2_PER_KM = 400 / 1.609
-// USD per 1M tokens, Standard tier, from each provider's pricing page (checked 2026-11-15).
-// Cache writes use the shortest retention (Anthropic 5 min, OpenAI 30 min).
+// USD per 1M tokens, Standard tier, from each provider's pricing page (checked 2026-12-22).
+// Used when the host reports no charge of its own: Claude Code keeps a cost total and Copilot
+// bills each call, and both come first. Cache writes use the shortest retention (Anthropic 5 min,
+// OpenAI 30 min).
 type Price = { input: number; output: number; cacheWrite: number; cacheRead: number }
 const usd = (input: number, output: number, cacheWrite: number, cacheRead: number): Price => ({ input, output, cacheWrite, cacheRead })
-// Google's launch prices double on a set date. Gemini has no cache-write price, so writes bill as plain input.
-const until = (year: number, month: number, before: Price, after: Price) => (Date.now() < Date.UTC(year, month - 1, 1) ? before : after)
-const GEMINI_4 = until(2026, 12, usd(2, 10, 2, 0.1), usd(4, 20, 4, 0.2))
-const GEMINI_FLASH = until(2027, 1, usd(0.75, 3.75, 0.75, 0.075), usd(1.5, 7.5, 1.5, 0.15))
+// Prices with an announced change of date. A model with no cache-write price bills writes as plain input.
+const until = (date: string, before: Price, after: Price) => (Date.now() < Date.parse(date) ? before : after)
+// Gemini 4 starts to charge for cache writes, at 1.25x input.
+const gemini4 = (input: number, output: number, cacheRead: number) =>
+  until('2027-01-12', usd(input, output, input, cacheRead), usd(input, output, input * 1.25, cacheRead))
+const GEMINI_FLASH = until('2027-01-01', usd(0.75, 3.75, 0.75, 0.075), usd(1.5, 7.5, 1.5, 0.15))
 // A request whose prompt passes this many tokens bills wholly at the model's long-prompt price.
 const LONG_PROMPT = 272_000
 // [model, price, long-prompt price, long-prompt threshold when it isn't LONG_PROMPT]. First match wins.
@@ -64,24 +72,34 @@ const PRICES: [RegExp, Price, Price?, number?][] = [
   [/sonnet-4(?:[.-]5)?(?=$|[-@:]\d{8}\b)/i, usd(3, 15, 3.75, 0.3), usd(6, 22.5, 7.5, 0.6), 200_000],
   [/haiku-4[.-]5\b/i, usd(1, 5, 1.25, 0.1)],
   [/(?:fable|mythos)-5[.-]2\b/i, usd(8, 40, 10, 0.2)],
-  [/opus-5[.-]5/i, usd(4, 20, 5, 0.2)],
-  [/opus-5(?![.-]\d)/i, usd(5, 25, 6.25, 0.5)],
-  [/sonnet-5[.-]5/i, usd(2, 10, 2.5, 0.1)],
-  [/sonnet-5(?![.-]\d)/i, usd(2, 10, 2.5, 0.2)],
+  [/opus-5[.-][56]\b/i, usd(4, 20, 5, 0.2)],
+  [/opus-5(?![.-]\d{1,2}\b)/i, usd(5, 25, 6.25, 0.5)],
+  [/sonnet-5[.-][56]\b/i, usd(2, 10, 2.5, 0.1)],
+  [/sonnet-5(?![.-]\d{1,2}\b)/i, usd(2, 10, 2.5, 0.2)],
   [/haiku-5[.-]5/i, usd(0.1, 0.5, 0.125, 0.01), usd(0.5, 2.5, 0.625, 0.05), 100_000],
-  [/gpt-6[.-]2-astra\b/i, usd(8, 40, 10, 0.4), usd(16, 60, 20, 0.8)],
+  [/gpt-6[.-][23]-astra\b/i, usd(8, 40, 10, 0.4), usd(16, 60, 20, 0.8)],
   [/gpt-6-astra\b/i, usd(10, 50, 12.5, 1), usd(20, 75, 25, 2)],
   [/gpt-6[.-][12]-sol\b/i, usd(2, 10, 2.5, 0.1), usd(4, 15, 5, 0.2)],
   [/gpt-6[.-]1-terra/i, usd(1, 5, 1.25, 0.05), usd(2, 7.5, 2.5, 0.1)],
   [/gpt-6-sol/i, usd(2, 10, 2.5, 0.2), usd(4, 15, 5, 0.4)],
   [/gpt-6-luna/i, usd(0.1, 0.5, 0.125, 0.01), usd(0.2, 0.75, 0.25, 0.02)],
-  [/gemini-4-argon/i, GEMINI_4],
-  // Google lists Gemini 4 Carbon; match a 5 too in case that is the id in use.
-  [/gemini-[45]-carbon/i, GEMINI_4],
-  [/gemini-4-hydrogen/i, usd(1.5, 7.5, 1.5, 0.075)],
-  [/gemini-3[.-]8-flash/i, GEMINI_FLASH],
-  // Copilot's Auto pick. Priced on GitHub's Copilot models page; Microsoft sells it nowhere else.
+  [/gpt-5[.-]6-sol/i, usd(5, 30, 6.25, 0.5), usd(10, 45, 12.5, 1)],
+  [/gpt-5[.-]6-terra/i, usd(2, 12, 2.5, 0.2), usd(4, 18, 5, 0.4)],
+  [/gpt-5[.-]6-luna/i, usd(0.2, 1.2, 0.25, 0.02), usd(0.4, 1.8, 0.5, 0.04)],
+  [/gpt-5[.-]4-mini/i, usd(0.75, 4.5, 0.75, 0.075)],
+  [/gpt-5[.-]4-nano/i, usd(0.2, 1.25, 0.2, 0.02)],
+  // Google's page dropped Argon for Carbon, which kept its price.
+  [/gemini-4-(?:argon|carbon)/i, gemini4(4, 20, 0.2)],
+  [/gemini-4-neon/i, gemini4(3, 15, 0.15)],
+  [/gemini-4-hydrogen|gemini-helium/i, gemini4(1.5, 7.5, 0.075)],
+  [/gemini-3[.-][68]-flash/i, GEMINI_FLASH],
+  // Priced on GitHub's Copilot models page.
+  [/gpt-5[.-]3-codex/i, usd(1.75, 14, 1.75, 0.175)],
   [/mai-code-1[.-]1-flash/i, usd(0.2, 1.2, 0.25, 0.02)],
+  [/mai-code-2-flash/i, until('2027-05-17', usd(0.05, 0.25, 0.05, 0.005), usd(0.1, 0.5, 0.1, 0.01))],
+  [/mai-code-2/i, until('2027-05-17', usd(0.5, 2.5, 0.5, 0.025), usd(1, 5, 1, 0.05))],
+  [/grok-4[.-][57]\b/i, usd(2, 6, 2, 0.5), usd(4, 12, 4, 1), 200_000],
+  [/kimi-k3[.-]1-pro/i, usd(2, 10, 2, 0.2)],
 ]
 
 type Milestone = [size: number, icon: string, one: string, many: string]

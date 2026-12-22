@@ -1,5 +1,5 @@
 import { atom, read, update } from 'claude-code'
-import type { Register } from 'claude-code'
+import type { EngineInterface, Register } from 'claude-code'
 
 import {
   CARBON,
@@ -23,6 +23,7 @@ import {
   passed,
   scaleOf,
   view,
+  type TokenUsage,
 } from '../core/footprint'
 import type { Live, Prompt, Usage } from '../types'
 
@@ -37,14 +38,54 @@ const prompts = atom({ plugin: 'token-footprint', key: 'prompts' } as const, [])
 const live = atom({ plugin: 'token-footprint', key: 'live' } as const, { pendingWh: 0, mlPerMin: 0 })
 // The project's total across sessions: mirrored here to draw, kept in $.store under the session's project root.
 const project = atom({ plugin: 'token-footprint', key: 'project' } as const, ZERO)
-// What the project bookkeeping needs of the engine.
-type Stores = { session: { root: () => Promise<string> }; store: { get: (key: string) => Promise<unknown>; set: (key: string, value: unknown) => Promise<void> } }
-const projectKey = async ($: Stores) => `project:${await $.session.root()}`
+const projectKey = async ($: EngineInterface) => `project:${await $.session.root()}`
 
-// Streams in flight, kept in the module: a reload drops them with the streams they tracked.
+// Streams in flight and the steps of the last minute, kept in the module: a reload drops them with the streams they tracked.
 let pendingWh = 0
-let burnedWh = 0
 let inFlight = 0
+let recent: [at: number, wh: number][] = []
+
+// Claude Code's own cost total as last seen. It prices every model it runs, with cache-write lifetimes,
+// fast mode, web searches and an organization's own rates, so its growth beats a price table here.
+let ledgerUsd = 0
+async function charge($: EngineInterface) {
+  const cost = (await $.session.usage().catch(() => undefined))?.cost
+  if (!cost) return undefined
+  // A total that shrank was started over.
+  const usd = cost.usd < ledgerUsd ? cost.usd : cost.usd - ledgerUsd
+  ledgerUsd = cost.usd
+  return { usd, isGuess: cost.hasUnknownPrice === true }
+}
+
+// Books one finished step: this prompt, the session, the project.
+async function settle($: EngineInterface, usage: TokenUsage) {
+  const cost = await charge($)
+  const add = <T extends Usage>(sum: T): T => ({ ...addUsage(sum, { ...usage, usd: cost?.usd }), ...(cost?.isGuess ? { unpriced: 1 } : {}) })
+  await update($, prompts, list => [...list.slice(0, -1), add(list.at(-1) ?? ZERO)])
+  const before = (await read($, total)).wh
+  const sum = await update($, total, add)
+  recent.push([Date.now(), sum.wh - before])
+  // ponytail: read, add, write. Two sessions in one folder finishing a step at the same moment can drop one
+  // step from the project total; use $.store's ifVersion once every supported Claude Code has it (2.1.296 ignores it).
+  try {
+    const key = await projectKey($)
+    const kept = add(((await $.store.get(key)) as Usage | undefined) ?? ZERO)
+    await $.store.set(key, kept)
+    await update($, project, () => kept)
+  } catch {}
+  const water = passed(WATER, ml(before), ml(sum.wh))
+  const power = passed(ENERGY, before, sum.wh)
+  const carbon = passed(CARBON, co2(before), co2(sum.wh))
+  const news = [
+    water && `Session water just passed ${water[2]}`,
+    power && `Session energy just passed ${power[2]}`,
+    carbon && `Session CO2 just passed ${carbon[2]}`,
+  ].filter(Boolean)
+  if (news.length > 0) $.ui.toast(news.join('  ·  '))
+  $.ui.status(`water ${fmtMl(ml(sum.wh))} · energy ${fmtWh(sum.wh)} · CO2 ${fmtCo2(co2(sum.wh))} · cost ${fmtUsd(sum.usd)}`)
+}
+// Steps settle one at a time: parallel subagents finish together, and interleaved they overwrite each other's project total.
+let settled: Promise<void> = Promise.resolve()
 
 const meter = (fill: number) => '█'.repeat(Math.round(fill * 16)).padEnd(16, '░')
 const spark = (list: Prompt[]) => {
@@ -71,20 +112,20 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'footprint', description: 'Show the water, electricity, CO2 and cost this session has used' })
     void $.ui.open({ id: PANE, title: 'Footprint' })
+    // What the session cost before now (a resumed one, or a reload of this plugin) is not a step's.
+    await charge($)
     // Pick up what earlier sessions in this folder used. The pane draws without it if the store can't be read.
     try {
       const saved = await $.store.get(await projectKey($))
       if (saved) await update($, project, () => saved as Usage)
     } catch {}
 
-    // Turn the burn of the streams in flight into a usage rate, once a second.
-    let lastBurned = burnedWh
-    let mlPerMin = 0
+    // Once a second: what streams now, and the last minute's use, input and cached tokens included.
     let shown: Live | undefined
     $.clock.every(TICK_MS, () => {
-      mlPerMin = mlPerMin * 0.5 + ml(((burnedWh - lastBurned) * 60000) / TICK_MS) * 0.5
-      lastBurned = burnedWh
-      const now: Live = { pendingWh: Math.max(0, pendingWh), mlPerMin: mlPerMin < 0.05 ? 0 : Math.round(mlPerMin * 10) / 10 }
+      recent = recent.filter(([at]) => Date.now() - at < 60_000)
+      const pending = Math.max(0, pendingWh)
+      const now: Live = { pendingWh: pending, mlPerMin: Math.round(ml(recent.reduce((sum, [, wh]) => sum + wh, pending)) * 10) / 10 }
       if (shown && now.pendingWh === shown.pendingWh && now.mlPerMin === shown.mlPerMin) return
       shown = now
       void update($, live, () => now)
@@ -99,8 +140,7 @@ export const register: Register = on => {
 
   // Subagent runs raise no turn.start, so their steps add to the prompt that spawned them.
   on('turn.start', async ($, e, next) => {
-    const prompt: Prompt = { ...ZERO, label: e.text.slice(0, 80) || '(continuation)' }
-    await update($, prompts, list => [...list, prompt].slice(-500))
+    await update($, prompts, list => [...list, ZERO].slice(-500))
     return next(e)
   })
 
@@ -115,7 +155,6 @@ export const register: Register = on => {
         const wh = (chars / CHARS_PER_TOKEN) * WH_PER_TOKEN.output * scale
         streamedWh += wh
         pendingWh += wh
-        burnedWh += wh
         yield chunk
       }
     } finally {
@@ -126,30 +165,9 @@ export const register: Register = on => {
     const result = await stream.result
     const usage = result.usage
     if (usage) {
-      await update($, prompts, list => {
-        const [last = { ...ZERO, label: '(background)' }] = list.slice(-1)
-        return [...list.slice(0, -1), addUsage(last, usage)]
-      })
-      const before = (await read($, total)).wh
-      const sum = await update($, total, s => addUsage(s, usage))
-      // ponytail: read, add, write. Two sessions in one folder finishing a step at the same moment can
-      // drop one step from the project total; lock the store if that ever matters.
-      try {
-        const key = await projectKey($)
-        const kept = addUsage(((await $.store.get(key)) as Usage | undefined) ?? ZERO, usage)
-        await $.store.set(key, kept)
-        await update($, project, () => kept)
-      } catch {}
-      const water = passed(WATER, ml(before), ml(sum.wh))
-      const power = passed(ENERGY, before, sum.wh)
-      const carbon = passed(CARBON, co2(before), co2(sum.wh))
-      const news = [
-        water && `Session water just passed ${water[2]}`,
-        power && `Session energy just passed ${power[2]}`,
-        carbon && `Session CO2 just passed ${carbon[2]}`,
-      ].filter(Boolean)
-      if (news.length > 0) $.ui.toast(news.join('  ·  '))
-      $.ui.status(`water ${fmtMl(ml(sum.wh))} · energy ${fmtWh(sum.wh)} · CO2 ${fmtCo2(co2(sum.wh))} · cost ${fmtUsd(sum.usd)}`)
+      const mine = settled.then(() => settle($, usage))
+      settled = mine.catch(() => {})
+      await mine
     }
     return result
   })
