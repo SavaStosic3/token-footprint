@@ -162,8 +162,9 @@ export function follow(file: string, onLines: (lines: string[], size: number, re
     }
   }
   read()
-  fs.watchFile(file, { interval: 1000 }, read)
-  return () => fs.unwatchFile(file, read)
+  // Not fs.watchFile: it misses a write that lands before its own first stat.
+  const timer = setInterval(read, 1000)
+  return () => clearInterval(timer)
 }
 
 export function followSession(home: string, file: string, id: string, onTally: (t: Tally, project?: Project) => void) {
